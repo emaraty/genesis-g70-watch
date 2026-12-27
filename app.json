@@ -5,8 +5,8 @@
     "appName": "G70 3.3T",
     "appType": "app",
     "version": {
-      "code": 1,
-      "name": "1.0.0"
+      "code": 2,
+      "name": "1.1.0"
     },
     "icon": "icon.png",
     "vender": "Genesis G70",
@@ -28,7 +28,8 @@
       "module": {
         "page": {
           "pages": [
-            "page/index"
+            "page/index",
+            "page/scan"
           ]
         }
       },

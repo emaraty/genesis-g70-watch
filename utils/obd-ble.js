@@ -1,8 +1,8 @@
 import * as hmBle from "@zos/ble";
 
 /**
- * Known BLE GATT profiles used by KONNWEI KW902 (BT 5.0) and standard ELM327 BLE adapters.
- * Ordered by likelihood for KONNWEI KW902 BT 5.0.
+ * Known BLE GATT profiles used by KONNWEI KW902 (BT 5.0) and ELM327 BLE 4.0/5.0 adapters.
+ * Includes standard FFF0, HM-10 FFE0 (single & split), JieLi BT 5.0 AE00, and Vgate 18F0.
  */
 const OBD_PROFILES = [
   {
@@ -20,6 +20,20 @@ const OBD_PROFILES = [
     sameChar: true,
   },
   {
+    name: "FFE0-S",
+    serviceUuid: "FFE0",
+    notifyUuid: "0000ffe1-0000-1000-8000-00805f9b34fb",
+    writeUuid: "0000ffe2-0000-1000-8000-00805f9b34fb",
+    sameChar: false,
+  },
+  {
+    name: "AE00",
+    serviceUuid: "AE00",
+    notifyUuid: "0000ae02-0000-1000-8000-00805f9b34fb",
+    writeUuid: "0000ae01-0000-1000-8000-00805f9b34fb",
+    sameChar: false,
+  },
+  {
     name: "18F0",
     serviceUuid: "18F0",
     notifyUuid: "00002af0-0000-1000-8000-00805f9b34fb",
@@ -28,7 +42,7 @@ const OBD_PROFILES = [
   },
 ];
 
-const OBD_NAME_KEYWORDS = [
+export const OBD_NAME_KEYWORDS = [
   "KONNWEI",
   "KW902",
   "OBD",
@@ -38,6 +52,9 @@ const OBD_NAME_KEYWORDS = [
   "VEEPEAK",
   "VGATE",
   "CARISTA",
+  "IOS-V",
+  "SPP",
+  "BT5",
 ];
 
 const INIT_SEQUENCE = [
@@ -53,6 +70,27 @@ const INIT_SEQUENCE = [
   "ATSP6",
   "0133", // Barometric pressure (kPa)
 ];
+
+export function copyAddrBuffer(addrBuf) {
+  if (!addrBuf) return null;
+  const src = new Uint8Array(addrBuf);
+  const copy = new Uint8Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    copy[i] = src[i];
+  }
+  return copy.buffer;
+}
+
+export function formatMacAddress(addrBuf) {
+  if (!addrBuf) return "??:??:??:??:??:??";
+  const u8 = new Uint8Array(addrBuf);
+  const parts = [];
+  for (let i = 0; i < u8.length; i++) {
+    const h = u8[i].toString(16).toUpperCase();
+    parts.push(h.length < 2 ? "0" + h : h);
+  }
+  return parts.join(":");
+}
 
 function strToArrayBuffer(str) {
   const buf = new ArrayBuffer(str.length);
@@ -87,10 +125,8 @@ function parseSingleByte(hexResp, prefix) {
 
 /**
  * Parses Hyundai/Genesis 8AT TCM (7E1 -> 7E9) Mode 2101 response for real ATF temperature.
- * Matches verified Genesis G70 3.3T logic from ObdBluetoothManager.kt.
  */
 function extractHyundaiAtfTemp(hexResp) {
-  // Strip multi-frame markers like "0:", "1:", "2:" if present
   const cleaned = hexResp.replace(/[0-9A-F]:/g, "");
   const idx = cleaned.indexOf("6101");
   if (idx < 0 || cleaned.length < idx + 18) return null;
@@ -105,21 +141,20 @@ export class ObdBleController {
     this.onStatus = onStatus || (() => {});
     this.onTelemetry = onTelemetry || (() => {});
 
-    this.state = "IDLE"; // IDLE | SCANNING | CONNECTING | INIT | CONNECTED | DEMO
-    this.activePage = 0; // 0=Home, 1=Speed, 2=Turbo, 3=Coolant, 4=ATF, 5=Oil
+    this.state = "IDLE"; // IDLE | CONNECTING | INIT | CONNECTED | DEMO
+    this.activePage = 0;
 
     this.connectId = -1;
     this.mac = null;
     this.deviceName = "";
     this.profileHandle = null;
-    this.profileOrder = [0, 1, 2];
+    this.profileOrder = [0, 1, 2, 3, 4];
     this.profileAttempt = 0;
     this.currentProfile = OBD_PROFILES[0];
 
     this.rxBuffer = "";
     this.pendingCmd = null;
     this.cmdTimer = null;
-    this.scanTimer = null;
     this.pollTimer = null;
     this.demoTimer = null;
     this.descFallbackTimer = null;
@@ -143,12 +178,6 @@ export class ObdBleController {
 
   setActivePage(pageIndex) {
     this.activePage = pageIndex;
-  }
-
-  resetPeakBoost() {
-    this.telemetry.peakBoostBar = this.telemetry.boostBar;
-    this.telemetry.peakBoostPsi = this.telemetry.boostPsi;
-    this._emitTelemetry();
   }
 
   _setStatus(state, label) {
@@ -176,14 +205,12 @@ export class ObdBleController {
       this.demoPhase += 0.14;
       const p = this.demoPhase;
 
-      // Realistic twin-turbo G70 3.3T pull & cruise wave
-      const wave = (Math.sin(p * 0.55) + 1) * 0.5; // 0..1
-      const surge = Math.sin(p * 1.15); // -1..1
+      const wave = (Math.sin(p * 0.55) + 1) * 0.5;
+      const surge = Math.sin(p * 1.15);
 
       const speed = Math.round(18 + wave * 202 + Math.sin(p * 0.3) * 14);
       const clampedSpeed = Math.max(0, Math.min(265, speed));
 
-      // Boost in Bar (-0.55 vacuum to +1.35 bar ~ +19.5 PSI)
       const boostBar = Number((-0.45 + Math.pow(wave, 1.35) * 1.72 + surge * 0.08).toFixed(2));
       const boostPsi = Number((boostBar * 14.5038).toFixed(1));
 
@@ -235,73 +262,50 @@ export class ObdBleController {
     this._emitTelemetry();
   }
 
-  // ==================== REAL BLE 5.0 OBD-II ====================
+  // ==================== DIRECT CONNECT TO SELECTED BLE DEVICE ====================
 
-  startConnect() {
+  connectToDevice(device) {
     this.stopDemo();
     this.disconnect(true);
 
-    this._setStatus("SCANNING", "SCANNING KW902...");
-    let found = false;
-
-    try {
-      hmBle.mstStartScan((result) => {
-        if (found || !result) return;
-        const name = (result.dev_name || "").trim();
-        const upper = name.toUpperCase();
-        const uuids = Array.isArray(result.service_uuid_array)
-          ? result.service_uuid_array.map((u) => String(u).toUpperCase())
-          : [];
-
-        const matchesName = OBD_NAME_KEYWORDS.some((kw) => upper.indexOf(kw) >= 0);
-        const matchesUuid = uuids.some(
-          (u) => u.indexOf("FFF0") >= 0 || u.indexOf("FFE0") >= 0 || u.indexOf("18F0") >= 0
-        );
-
-        if (!matchesName && !matchesUuid) return;
-
-        found = true;
-        this._clearScanTimer();
-        try {
-          hmBle.mstStopScan();
-        } catch (e) {}
-
-        this.mac = result.dev_addr;
-        this.deviceName = name || "KONNWEI OBD";
-
-        // Prioritize advertised service UUID if present
-        this.profileOrder = [0, 1, 2];
-        if (uuids.some((u) => u.indexOf("FFE0") >= 0)) {
-          this.profileOrder = [1, 0, 2];
-        } else if (uuids.some((u) => u.indexOf("18F0") >= 0)) {
-          this.profileOrder = [2, 0, 1];
-        }
-        this.profileAttempt = 0;
-
-        this._connectToMac(this.mac);
-      });
-    } catch (err) {
-      this._setStatus("IDLE", "BLE ERR");
+    if (!device || !device.macBuf) {
+      this._setStatus("IDLE", "NO DEVICE");
       return;
     }
 
-    this.scanTimer = setTimeout(() => {
-      if (!found && this.state === "SCANNING") {
-        try {
-          hmBle.mstStopScan();
-        } catch (e) {}
-        this._setStatus("IDLE", "NO OBD FOUND");
-      }
-    }, 12000);
+    this.mac = copyAddrBuffer(device.macBuf);
+    this.deviceName = device.name || device.macStr || "OBD BLE";
+
+    const uuids = Array.isArray(device.uuids)
+      ? device.uuids.map((u) => String(u).toUpperCase())
+      : [];
+
+    // Order GATT profiles so advertised service UUID is tried first
+    const allIdx = [0, 1, 2, 3, 4];
+    let first = null;
+    if (uuids.some((u) => u.indexOf("FFE0") >= 0)) first = 1;
+    else if (uuids.some((u) => u.indexOf("AE00") >= 0)) first = 3;
+    else if (uuids.some((u) => u.indexOf("18F0") >= 0)) first = 4;
+    else if (uuids.some((u) => u.indexOf("FFF0") >= 0)) first = 0;
+
+    if (first !== null) {
+      this.profileOrder = [first].concat(allIdx.filter((x) => x !== first));
+    } else {
+      this.profileOrder = allIdx;
+    }
+    this.profileAttempt = 0;
+
+    this._connectToMac(this.mac);
   }
 
   _connectToMac(mac) {
-    this._setStatus("CONNECTING", "LINKING " + this.deviceName.slice(0, 10));
+    this._setStatus("CONNECTING", "LINK " + this.deviceName.slice(0, 11));
 
     try {
       hmBle.mstConnect(mac, (conParam) => {
         if (!conParam || conParam.connected !== 0) {
-          this._handleBleError("LINK FAILED");
+          const code = conParam ? conParam.connected : -1;
+          this._handleBleError("LINK ERR " + code);
           return;
         }
 
@@ -317,12 +321,11 @@ export class ObdBleController {
   _registerBleCallbacks() {
     hmBle.mstOnPrepare((preParam) => {
       if (!preParam || preParam.status !== 0) {
-        // Try next GATT profile layout (FFF0 -> FFE0 -> 18F0)
         this.profileAttempt += 1;
         if (this.profileAttempt < this.profileOrder.length) {
           this._buildNextProfile();
         } else {
-          this._handleBleError("GATT UNSUPPORTED");
+          this._handleBleError("NO GATT MATCH");
         }
         return;
       }
@@ -331,16 +334,14 @@ export class ObdBleController {
       this._enableNotifications();
     });
 
-    hmBle.mstOnDescWriteComplete((dwcParam) => {
+    hmBle.mstOnDescWriteComplete(() => {
       this._clearDescFallback();
       if (this.state === "CONNECTING") {
         this._startElmInit();
       }
     });
 
-    hmBle.mstOnCharaWriteComplete(() => {
-      // Write acknowledged; response arrives on mstOnCharaNotification
-    });
+    hmBle.mstOnCharaWriteComplete(() => {});
 
     hmBle.mstOnCharaNotification((cnParam) => {
       if (!cnParam || !cnParam.data) return;
@@ -363,6 +364,7 @@ export class ObdBleController {
     const idx = this.profileOrder[this.profileAttempt];
     const prof = OBD_PROFILES[idx];
     this.currentProfile = prof;
+    this._setStatus("CONNECTING", "TRY " + prof.name + "...");
 
     const charList = prof.sameChar
       ? [
@@ -433,7 +435,6 @@ export class ObdBleController {
         buf,
         enableBytes.length
       );
-      // Fallback timer in case adapter does not fire DescWriteComplete
       this._clearDescFallback();
       this.descFallbackTimer = setTimeout(() => {
         if (this.state === "CONNECTING") {
@@ -494,7 +495,7 @@ export class ObdBleController {
 
     const page = this.activePage;
 
-    // Page 4 = Transmission Oil Temp (Hyundai/Genesis 8AT TCM header 7E1 -> 2101)
+    // Page 4 = Transmission Oil Temp (Hyundai/Genesis 8AT TCM 7E1 -> 2101)
     if (page === 4) {
       if (!this.headerIsTcm) {
         this._sendObdCommand("ATSH7E1", 700, () => {
@@ -514,7 +515,6 @@ export class ObdBleController {
       return;
     }
 
-    // Restore standard broadcast ECU header 7DF when leaving ATF page
     if (this.headerIsTcm) {
       this._sendObdCommand("ATSH7DF", 700, () => {
         this.headerIsTcm = false;
@@ -524,7 +524,6 @@ export class ObdBleController {
     }
 
     if (page === 1) {
-      // Speedometer
       this._sendObdCommand("010D", 700, (cleanHex) => {
         const spd = parseSingleByte(cleanHex, "410D");
         if (spd !== null) {
@@ -534,7 +533,6 @@ export class ObdBleController {
         this._scheduleNextPoll(140);
       });
     } else if (page === 2) {
-      // Turbo Boost (MAP - Baro)
       this._sendObdCommand("010B", 700, (cleanHex) => {
         const mapKpa = parseSingleByte(cleanHex, "410B");
         if (mapKpa !== null) {
@@ -552,7 +550,6 @@ export class ObdBleController {
         this._scheduleNextPoll(140);
       });
     } else if (page === 3) {
-      // Engine Coolant Temp
       this._sendObdCommand("0105", 700, (cleanHex) => {
         const raw = parseSingleByte(cleanHex, "4105");
         if (raw !== null) {
@@ -562,7 +559,6 @@ export class ObdBleController {
         this._scheduleNextPoll(350);
       });
     } else if (page === 5) {
-      // Engine Oil Temp
       this._sendObdCommand("015C", 750, (cleanHex) => {
         const raw = parseSingleByte(cleanHex, "415C");
         if (raw !== null) {
@@ -572,7 +568,6 @@ export class ObdBleController {
         this._scheduleNextPoll(350);
       });
     } else {
-      // Page 0 (Home): gentle keep-alive coolant ping
       this._sendObdCommand("0105", 700, (cleanHex) => {
         const raw = parseSingleByte(cleanHex, "4105");
         if (raw !== null) {
@@ -632,13 +627,6 @@ export class ObdBleController {
     this._setStatus("IDLE", label);
   }
 
-  _clearScanTimer() {
-    if (this.scanTimer) {
-      clearTimeout(this.scanTimer);
-      this.scanTimer = null;
-    }
-  }
-
   _clearCmdTimer() {
     if (this.cmdTimer) {
       clearTimeout(this.cmdTimer);
@@ -654,7 +642,6 @@ export class ObdBleController {
   }
 
   disconnect(silent = false) {
-    this._clearScanTimer();
     this._clearCmdTimer();
     this._clearDescFallback();
     if (this.pollTimer) {

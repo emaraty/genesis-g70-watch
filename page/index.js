@@ -10,6 +10,7 @@ import {
   setScrollMode,
   SCROLL_MODE_SWIPER_HORIZONTAL,
 } from "@zos/page";
+import { push } from "@zos/router";
 import {
   setPageBrightTime,
   resetPageBrightTime,
@@ -155,6 +156,17 @@ Page({
         this._keepScreenAwake();
       }
     }, 60000);
+
+    // If user just selected a BLE device from page/scan, connect immediately
+    const app = getApp();
+    const pending =
+      app && app._options && app._options.globalData
+        ? app._options.globalData.pendingBleDevice
+        : null;
+    if (pending) {
+      app._options.globalData.pendingBleDevice = null;
+      this.obd.connectToDevice(pending);
+    }
   },
 
   // ==================== PAGE 0: HOME (GENESIS G70 CAR PHOTO) ====================
@@ -226,7 +238,7 @@ Page({
       align_v: align.CENTER_V,
     });
 
-    // Bottom twin buttons: CONNECT (Crimson) & DEMO (Dark Gunmetal)
+    // Bottom twin buttons: CONNECT (opens BLE Device Picker) & DEMO
     this.ui.connectBtn = createWidget(widget.BUTTON, {
       x: ox + 66,
       y: 348,
@@ -240,10 +252,11 @@ Page({
       text: "CONNECT",
       click_func: () => {
         const st = this.state.statusState;
-        if (st === "CONNECTED" || st === "SCANNING" || st === "CONNECTING" || st === "INIT") {
+        if (st === "CONNECTED" || st === "CONNECTING" || st === "INIT") {
           this.obd.disconnect(false);
         } else {
-          this.obd.startConnect();
+          this.obd.stopDemo();
+          push({ url: "page/scan" });
         }
       },
     });
