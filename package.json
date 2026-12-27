@@ -1,0 +1,9 @@
+{
+  "name": "genesis-g70-watch",
+  "version": "1.0.0",
+  "description": "Genesis G70 3.3T OBD-II BLE Telemetry Watch App for Amazfit Active Max (Zepp OS 5.0)",
+  "scripts": {
+    "assets": "python3 scripts/generate_assets.py",
+    "build": "zeus build"
+  }
+}

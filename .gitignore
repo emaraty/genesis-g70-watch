@@ -1,0 +1,4 @@
+node_modules/
+.zeus/
+*.log
+.DS_Store

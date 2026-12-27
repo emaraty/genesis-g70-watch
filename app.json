@@ -1,0 +1,55 @@
+{
+  "configVersion": "v3",
+  "app": {
+    "appId": 1070331,
+    "appName": "G70 3.3T",
+    "appType": "app",
+    "version": {
+      "code": 1,
+      "name": "1.0.0"
+    },
+    "icon": "icon.png",
+    "vender": "Genesis G70",
+    "description": "Genesis G70 3.3T OBD-II BLE Telemetry Gauges for Amazfit Active Max"
+  },
+  "permissions": [
+    "device:os.ble",
+    "data:os.device.info"
+  ],
+  "runtime": {
+    "apiVersion": {
+      "compatible": "3.0.0",
+      "target": "3.0.0",
+      "minVersion": "3.0.0"
+    }
+  },
+  "targets": {
+    "active-max": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/index"
+          ]
+        }
+      },
+      "platforms": [
+        {
+          "name": "Amazfit Active Max",
+          "deviceSource": 10813697
+        },
+        {
+          "name": "Amazfit Active Max W",
+          "deviceSource": 10813699
+        }
+      ],
+      "designWidth": 480
+    }
+  },
+  "i18n": {
+    "en-US": {
+      "appName": "G70 3.3T"
+    }
+  },
+  "defaultLanguage": "en-US",
+  "debug": false
+}
